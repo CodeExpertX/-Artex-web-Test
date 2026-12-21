@@ -8,6 +8,7 @@ const testDoubles = vi.hoisted(() => {
     }
   }
 
+  class ConversationConflictError extends Error {}
   class NvidiaProviderUnavailableError extends Error {}
   class NvidiaRequestTooLargeError extends Error {}
   class NvidiaUpstreamError extends Error {}
@@ -15,6 +16,7 @@ const testDoubles = vi.hoisted(() => {
 
   return {
     ConversationNotFoundError,
+    ConversationConflictError,
     NvidiaProviderUnavailableError,
     NvidiaRequestTooLargeError,
     NvidiaUpstreamError,
@@ -35,6 +37,7 @@ const testDoubles = vi.hoisted(() => {
 vi.mock("@/lib/auth/session", () => ({ getCurrentSession: testDoubles.getCurrentSession }));
 vi.mock("@/lib/conversations/rate-limit", () => ({ consumeConversationRequest: testDoubles.consumeConversationRequest }));
 vi.mock("@/lib/conversations/service", () => ({
+  ConversationConflictError: testDoubles.ConversationConflictError,
   ConversationNotFoundError: testDoubles.ConversationNotFoundError,
   createConversationTurn: testDoubles.createConversationTurn,
   deleteUserConversation: testDoubles.deleteUserConversation,
@@ -93,7 +96,7 @@ describe("conversation route boundaries", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     testDoubles.getCurrentSession.mockResolvedValue(ownerSession);
-    testDoubles.consumeConversationRequest.mockResolvedValue(true);
+    testDoubles.consumeConversationRequest.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     testDoubles.createConversationTurn.mockResolvedValue(successfulTurn);
     testDoubles.deleteUserConversation.mockResolvedValue(true);
     testDoubles.getUserConversation.mockResolvedValue(null);
@@ -187,6 +190,14 @@ describe("conversation route boundaries", () => {
     expect((await response.json()).message).toContain("Start a new conversation");
   });
 
+  it("returns a retryable conflict when another message wins the conversation race", async () => {
+    testDoubles.createConversationTurn.mockRejectedValue(new testDoubles.ConversationConflictError());
+    const response = await createConversation(jsonRequest("/api/conversations", { message: "Hello" }));
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).message).toContain("Your prompt was not saved");
+  });
+
   it("sanitizes NVIDIA failures rather than returning provider details", async () => {
     testDoubles.createConversationTurn.mockRejectedValue(
       new testDoubles.NvidiaUpstreamError("sensitive provider response text"),
@@ -199,12 +210,12 @@ describe("conversation route boundaries", () => {
     expect(JSON.stringify(body)).not.toContain("sensitive provider response text");
   });
 
-  it("applies the per-user rate limit before invoking persistence", async () => {
-    testDoubles.consumeConversationRequest.mockResolvedValue(false);
+  it("applies the per-user rate limit and returns the actual retry interval", async () => {
+    testDoubles.consumeConversationRequest.mockResolvedValue({ allowed: false, retryAfterSeconds: 17 });
     const response = await createConversation(jsonRequest("/api/conversations", { message: "Hello" }));
 
     expect(response.status).toBe(429);
-    expect(response.headers.get("retry-after")).toBe("60");
+    expect(response.headers.get("retry-after")).toBe("17");
     expect(testDoubles.consumeConversationRequest).toHaveBeenCalledWith(testDoubles.database, ownerId);
     expect(testDoubles.createConversationTurn).not.toHaveBeenCalled();
   });

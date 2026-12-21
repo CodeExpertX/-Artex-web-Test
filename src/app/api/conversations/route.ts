@@ -1,6 +1,7 @@
 import { getCurrentSession } from "@/lib/auth/session";
 import { consumeConversationRequest } from "@/lib/conversations/rate-limit";
 import {
+  ConversationConflictError,
   ConversationNotFoundError,
   createConversationTurn,
   listUserConversations,
@@ -79,8 +80,13 @@ export async function POST(request: Request) {
   if (!input) return jsonError("Provide a message of up to 12,000 characters and a valid conversation id.", 400);
 
   try {
-    if (!await consumeConversationRequest(getDatabase(), session.user.id)) {
-      return jsonError("You've sent too many messages. Try again in a minute.", 429, { "Retry-After": "60" });
+    const requestLimit = await consumeConversationRequest(getDatabase(), session.user.id);
+    if (!requestLimit.allowed) {
+      return jsonError(
+        "You've sent too many messages. Try again shortly.",
+        429,
+        { "Retry-After": String(requestLimit.retryAfterSeconds) },
+      );
     }
 
     const result = await createConversationTurn({
@@ -93,6 +99,12 @@ export async function POST(request: Request) {
   } catch (error) {
     if (error instanceof ConversationNotFoundError) {
       return jsonError("Conversation not found.", 404);
+    }
+    if (error instanceof ConversationConflictError) {
+      return jsonError(
+        "Another message was saved while this reply was being generated. Your prompt was not saved; try sending it again.",
+        409,
+      );
     }
     if (error instanceof NvidiaRequestTooLargeError) {
       return jsonError("This conversation context is too large to send. Start a new conversation to continue.", 413);

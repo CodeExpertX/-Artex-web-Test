@@ -291,9 +291,10 @@ export function WorkspaceHome({ providerStatus }: { providerStatus: PublicProvid
                 <p>{message.content}</p>
               </article>
             ))}
-            {isSending ? <p className="conversation-loading" role="status">NVIDIA is responding…</p> : null}
           </section>
         ) : null}
+
+        {isSending ? <p className="conversation-loading" role="status">NVIDIA is responding…</p> : null}
 
         <form className={`composer-card${isDragging ? " is-dragging" : ""}`} onSubmit={sendPrompt}
           onDragOver={(event) => {
