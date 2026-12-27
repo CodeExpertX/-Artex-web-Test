@@ -6,6 +6,7 @@ import type { ThemePreference } from "@/lib/navigation";
 
 type WorkspaceContextValue = {
   themePreference: ThemePreference;
+  globalTheme: "dark" | "light" | null;
   setThemePreference: (theme: ThemePreference) => void;
 };
 
@@ -56,11 +57,17 @@ function applyTheme(preference: ThemePreference) {
   document.documentElement.dataset.themePreference = preference;
 }
 
-export function WorkspaceProvider({ children }: { children: ReactNode }) {
+export function WorkspaceProvider({
+  children,
+  globalTheme = null,
+}: {
+  children: ReactNode;
+  globalTheme?: "dark" | "light" | null;
+}) {
   const themePreference = useSyncExternalStore<ThemePreference>(
     subscribeToTheme,
-    getThemeSnapshot,
-    () => "dark",
+    () => globalTheme ?? getThemeSnapshot(),
+    () => globalTheme ?? "dark",
   );
 
   useEffect(() => {
@@ -74,6 +81,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [themePreference]);
 
   const setThemePreference = useCallback((theme: ThemePreference) => {
+    if (globalTheme) return;
     inMemoryTheme = theme;
     try {
       window.localStorage.setItem(STORAGE_KEY, theme);
@@ -82,11 +90,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
     applyTheme(theme);
     themeListeners.forEach((listener) => listener());
-  }, []);
+  }, [globalTheme]);
 
   const value = useMemo(
-    () => ({ themePreference, setThemePreference }),
-    [themePreference, setThemePreference],
+    () => ({ themePreference, globalTheme, setThemePreference }),
+    [themePreference, globalTheme, setThemePreference],
   );
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;

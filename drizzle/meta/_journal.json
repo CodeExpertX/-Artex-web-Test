@@ -8,6 +8,13 @@
       "when": 1797443231014,
       "tag": "0000_hesitant_lizard",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797443231015,
+      "tag": "0001_site_settings",
+      "breakpoints": true
     }
   ]
 }

@@ -47,6 +47,14 @@ function parseDatabaseUrl(value: string, isProduction: boolean) {
   }
 }
 
+export function getDatabaseUrl(env: NodeJS.ProcessEnv = process.env) {
+  const databaseUrl = normalizedValue(env, "DATABASE_URL");
+  if (!databaseUrl || !parseDatabaseUrl(databaseUrl, env.NODE_ENV === "production")) {
+    throw new Error("A valid DATABASE_URL is required.");
+  }
+  return databaseUrl;
+}
+
 function parseHttpsOrigin(value: string, isProduction: boolean): string | null {
   try {
     const url = new URL(value);
@@ -155,18 +163,13 @@ export function parseServerConfig(env: NodeJS.ProcessEnv = process.env): ParsedS
   if (!trustedOrigins.valid) invalid.push("BETTER_AUTH_TRUSTED_ORIGINS");
 
   const configuredTrustedProxies = normalizedValue(env, "BETTER_AUTH_TRUSTED_PROXIES");
-  if (!configuredTrustedProxies && isProduction) {
-    missing.push("BETTER_AUTH_TRUSTED_PROXIES");
-  }
   const trustedProxies = parseTrustedProxies(configuredTrustedProxies);
   if (!trustedProxies.valid) invalid.push("BETTER_AUTH_TRUSTED_PROXIES");
 
   const smtpUrl = normalizedValue(env, "SMTP_URL");
   const emailFrom = normalizedValue(env, "EMAIL_FROM");
-  if (!smtpUrl && isProduction) missing.push("SMTP_URL");
-  else if (smtpUrl && !parseSmtpUrl(smtpUrl)) invalid.push("SMTP_URL");
-  if (!emailFrom && isProduction) missing.push("EMAIL_FROM");
-  else if (emailFrom && /[\r\n]/.test(emailFrom)) invalid.push("EMAIL_FROM");
+  if (smtpUrl && !parseSmtpUrl(smtpUrl)) invalid.push("SMTP_URL");
+  if (emailFrom && /[\r\n]/.test(emailFrom)) invalid.push("EMAIL_FROM");
   if (smtpUrl && !emailFrom) missing.push("EMAIL_FROM");
   if (emailFrom && !smtpUrl) missing.push("SMTP_URL");
 

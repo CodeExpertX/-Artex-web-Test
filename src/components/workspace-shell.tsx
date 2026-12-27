@@ -98,9 +98,13 @@ function commandIcon(command: WorkspaceCommand): LucideIcon {
 export function WorkspaceShell({
   children,
   user,
+  previewMode = false,
+  ownerMode = false,
 }: {
   children: ReactNode;
   user: { name: string; email: string };
+  previewMode?: boolean;
+  ownerMode?: boolean;
 }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -184,13 +188,21 @@ export function WorkspaceShell({
     setSignOutError(false);
 
     try {
-      const result = await authClient.signOut();
-      if (result.error) {
-        setSignOutError(true);
-        return;
+      if (ownerMode) {
+        const response = await fetch("/api/owner/access", { method: "DELETE" });
+        if (!response.ok) {
+          setSignOutError(true);
+          return;
+        }
+        router.replace("/owner-access");
+      } else {
+        const result = await authClient.signOut();
+        if (result.error) {
+          setSignOutError(true);
+          return;
+        }
+        router.replace("/sign-in");
       }
-
-      router.replace("/sign-in");
       router.refresh();
     } catch {
       setSignOutError(true);
@@ -380,19 +392,28 @@ export function WorkspaceShell({
           >
             <Menu size={18} />
           </button>
-          <div className="topbar-status"><span className="status-dot" />Private workspace</div>
+          <div className="topbar-status"><span className="status-dot" />{previewMode ? "Local preview · sign-in skipped" : ownerMode ? "Owner workspace" : "Private workspace"}</div>
           <div className="topbar-trailing">
-            {signOutError ? <span className="topbar-auth-error" role="status">Sign out failed; retry.</span> : null}
-            <button
-              className="icon-button topbar-signout"
-              type="button"
-              onClick={signOut}
-              aria-label={isSigningOut ? "Signing out" : "Sign out"}
-              title={isSigningOut ? "Signing out…" : "Sign out"}
-              disabled={isSigningOut}
-            >
-              <LogOut size={15} strokeWidth={1.8} />
-            </button>
+            {!previewMode ? (
+              <>
+                {signOutError ? <span className="topbar-auth-error" role="status">Sign out failed; retry.</span> : null}
+                <button
+                  className="icon-button topbar-signout"
+                  type="button"
+                  onClick={signOut}
+                  aria-label={isSigningOut ? "Signing out" : "Sign out"}
+                  title={isSigningOut ? "Signing out…" : "Sign out"}
+                  disabled={isSigningOut}
+                >
+                  <LogOut size={15} strokeWidth={1.8} />
+                </button>
+              </>
+            ) : null}
+            {ownerMode ? (
+              <Link className="icon-button topbar-owner" href="/owner" aria-label="Owner dashboard" title="Owner dashboard">
+                <Settings2 size={16} strokeWidth={1.8} />
+              </Link>
+            ) : null}
             <button className="icon-button topbar-help" type="button" onClick={openCommandPalette} aria-label="Help and commands" title="Help and commands">
               <CircleHelp size={16} strokeWidth={1.8} />
             </button>

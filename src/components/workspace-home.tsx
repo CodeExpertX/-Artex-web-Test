@@ -38,7 +38,13 @@ async function responseError(response: Response) {
   }
 }
 
-export function WorkspaceHome({ providerStatus }: { providerStatus: PublicProviderStatus }) {
+export function WorkspaceHome({
+  providerStatus,
+  previewMode = false,
+}: {
+  providerStatus: PublicProviderStatus;
+  previewMode?: boolean;
+}) {
   const [prompt, setPrompt] = useState("");
   const [attachments, setAttachments] = useState<LocalAttachment[]>([]);
   const [isDragging, setIsDragging] = useState(false);
@@ -49,7 +55,7 @@ export function WorkspaceHome({ providerStatus }: { providerStatus: PublicProvid
   const [olderMessagesCursor, setOlderMessagesCursor] = useState<number | null>(null);
   const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
-  const [isLoadingConversations, setIsLoadingConversations] = useState(true);
+  const [isLoadingConversations, setIsLoadingConversations] = useState(!previewMode);
   const [isLoadingConversation, setIsLoadingConversation] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState("");
@@ -60,6 +66,8 @@ export function WorkspaceHome({ providerStatus }: { providerStatus: PublicProvid
   const viewVersionRef = useRef(0);
 
   useEffect(() => {
+    if (previewMode) return;
+
     let active = true;
     fetch("/api/conversations", { cache: "no-store" })
       .then(async (response) => {
@@ -77,7 +85,7 @@ export function WorkspaceHome({ providerStatus }: { providerStatus: PublicProvid
       });
 
     return () => { active = false; };
-  }, []);
+  }, [previewMode]);
 
   useEffect(() => {
     if (!scrollThreadToBottomRef.current) return;
@@ -221,7 +229,7 @@ export function WorkspaceHome({ providerStatus }: { providerStatus: PublicProvid
   async function sendPrompt(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const message = prompt.trim();
-    if (!message || !providerStatus.ready || isSending || isLoadingConversation || isLoadingConversations || attachments.length) return;
+    if (previewMode || !message || !providerStatus.ready || isSending || isLoadingConversation || isLoadingConversations || attachments.length) return;
 
     const viewVersion = viewVersionRef.current;
     setError("");
@@ -259,7 +267,7 @@ export function WorkspaceHome({ providerStatus }: { providerStatus: PublicProvid
     }
   }
 
-  const canSend = Boolean(prompt.trim()) && providerStatus.ready && !isSending && !isLoadingConversation && !isLoadingConversations && !attachments.length;
+  const canSend = !previewMode && Boolean(prompt.trim()) && providerStatus.ready && !isSending && !isLoadingConversation && !isLoadingConversations && !attachments.length;
 
   return (
     <div className={`home-page${conversationId ? " has-conversation" : ""}`}>

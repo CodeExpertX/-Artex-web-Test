@@ -16,15 +16,15 @@ const THEME_OPTIONS: {
 ];
 
 export function ThemeSettings() {
-  const { themePreference, setThemePreference } = useWorkspaceTheme();
+  const { themePreference, globalTheme, setThemePreference } = useWorkspaceTheme();
 
   return (
     <div className="theme-settings">
       <div className="theme-settings-heading">
         <div>
           <span className="section-overline">APPEARANCE</span>
-          <h2>Choose your theme</h2>
-          <p>Your choice is saved in this browser only.</p>
+          <h2>{globalTheme ? "Site-wide appearance" : "Choose your theme"}</h2>
+          <p>{globalTheme ? "The owner has set this theme for all visitors." : "Your choice is saved in this browser only."}</p>
         </div>
       </div>
       <div className="theme-option-list" role="group" aria-label="Appearance preference">
@@ -37,6 +37,7 @@ export function ThemeSettings() {
               type="button"
               key={option.value}
               aria-pressed={selected}
+              disabled={Boolean(globalTheme)}
               onClick={() => setThemePreference(option.value)}
             >
               <span className="theme-option-icon"><Icon size={17} strokeWidth={1.8} /></span>
@@ -51,7 +52,7 @@ export function ThemeSettings() {
       </div>
       <div className="theme-settings-footnote">
         <span className="theme-settings-dot" />
-        <span>Appearance is local to this browser and is not synced to an account.</span>
+        <span>{globalTheme ? "The site-wide theme is controlled by the owner dashboard." : "Appearance is local to this browser and is not synced to an account."}</span>
       </div>
     </div>
   );
