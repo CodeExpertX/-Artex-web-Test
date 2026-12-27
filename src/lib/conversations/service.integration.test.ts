@@ -14,6 +14,7 @@ import {
 import { consumeConversationRequest } from "@/lib/conversations/rate-limit";
 import {
   CONVERSATION_MESSAGES_PAGE_SIZE,
+  ConversationConflictError,
   ConversationNotFoundError,
   createConversationTurn,
   deleteUserConversation,
@@ -104,6 +105,43 @@ describe("user-owned conversation persistence", () => {
     expect(await database.select().from(messageTable).where(eq(messageTable.conversationId, first.conversation.id))).toEqual([]);
   });
 
+  it("rejects a turn if another request changes the conversation during generation", async () => {
+    const initial = await createConversationTurn({
+      database: typedDatabase(),
+      userId: "owner-a",
+      prompt: "Initial question",
+      complete: async () => ({ content: "Initial answer", model: "test-model" }),
+    });
+
+    const staleCompletion = vi.fn(async () => {
+      await createConversationTurn({
+        database: typedDatabase(),
+        userId: "owner-a",
+        prompt: "Concurrent question",
+        conversationId: initial.conversation.id,
+        complete: async () => ({ content: "Concurrent answer", model: "test-model" }),
+      });
+      return { content: "Stale answer", model: "test-model" };
+    });
+
+    await expect(createConversationTurn({
+      database: typedDatabase(),
+      userId: "owner-a",
+      prompt: "Stale question",
+      conversationId: initial.conversation.id,
+      complete: staleCompletion,
+    })).rejects.toBeInstanceOf(ConversationConflictError);
+    expect(staleCompletion).toHaveBeenCalledOnce();
+
+    const stored = await getUserConversation(typedDatabase(), "owner-a", initial.conversation.id);
+    expect(stored?.messages.map(({ content }) => content)).toEqual([
+      "Initial question",
+      "Initial answer",
+      "Concurrent question",
+      "Concurrent answer",
+    ]);
+  });
+
   it("does not persist a prompt when the provider fails", async () => {
     await expect(createConversationTurn({
       database: typedDatabase(),
@@ -120,10 +158,15 @@ describe("user-owned conversation persistence", () => {
     const start = 1_800_000_000_000;
 
     for (let attempt = 0; attempt < 10; attempt += 1) {
-      expect(await consumeConversationRequest(typedDatabase(), userId, start + attempt)).toBe(true);
+      expect(await consumeConversationRequest(typedDatabase(), userId, start + attempt))
+        .toEqual({ allowed: true, retryAfterSeconds: 0 });
     }
-    expect(await consumeConversationRequest(typedDatabase(), userId, start + 10)).toBe(false);
-    expect(await consumeConversationRequest(typedDatabase(), userId, start + 60_001)).toBe(true);
+    expect(await consumeConversationRequest(typedDatabase(), userId, start + 10))
+      .toEqual({ allowed: false, retryAfterSeconds: 60 });
+    expect(await consumeConversationRequest(typedDatabase(), userId, start + 59_001))
+      .toEqual({ allowed: false, retryAfterSeconds: 1 });
+    expect(await consumeConversationRequest(typedDatabase(), userId, start + 60_001))
+      .toEqual({ allowed: true, retryAfterSeconds: 0 });
 
     const rows = await database.select().from(rateLimit).where(eq(rateLimit.key, `artex:conversation:${userId}`));
     expect(rows).toHaveLength(1);

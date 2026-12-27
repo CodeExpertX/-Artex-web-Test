@@ -8,6 +8,7 @@ const testDoubles = vi.hoisted(() => {
     }
   }
 
+  class ConversationConflictError extends Error {}
   class NvidiaProviderUnavailableError extends Error {}
   class NvidiaRequestTooLargeError extends Error {}
   class NvidiaUpstreamError extends Error {}
@@ -15,6 +16,7 @@ const testDoubles = vi.hoisted(() => {
 
   return {
     ConversationNotFoundError,
+    ConversationConflictError,
     NvidiaProviderUnavailableError,
     NvidiaRequestTooLargeError,
     NvidiaUpstreamError,
@@ -27,6 +29,9 @@ const testDoubles = vi.hoisted(() => {
     getDatabase: vi.fn(() => database),
     getNvidiaProviderStatus: vi.fn(),
     getServerConfig: vi.fn(),
+    getServerConfigStatus: vi.fn(),
+    getStoredNvidiaApiKey: vi.fn(),
+    completeNvidiaChat: vi.fn(),
     isTrustedMutationOrigin: vi.fn(),
     listUserConversations: vi.fn(),
   };
@@ -35,6 +40,7 @@ const testDoubles = vi.hoisted(() => {
 vi.mock("@/lib/auth/session", () => ({ getCurrentSession: testDoubles.getCurrentSession }));
 vi.mock("@/lib/conversations/rate-limit", () => ({ consumeConversationRequest: testDoubles.consumeConversationRequest }));
 vi.mock("@/lib/conversations/service", () => ({
+  ConversationConflictError: testDoubles.ConversationConflictError,
   ConversationNotFoundError: testDoubles.ConversationNotFoundError,
   createConversationTurn: testDoubles.createConversationTurn,
   deleteUserConversation: testDoubles.deleteUserConversation,
@@ -42,14 +48,19 @@ vi.mock("@/lib/conversations/service", () => ({
   listUserConversations: testDoubles.listUserConversations,
 }));
 vi.mock("@/lib/db", () => ({ getDatabase: testDoubles.getDatabase }));
-vi.mock("@/lib/env", () => ({ getServerConfig: testDoubles.getServerConfig }));
+vi.mock("@/lib/env", () => ({
+  getServerConfig: testDoubles.getServerConfig,
+  getServerConfigStatus: testDoubles.getServerConfigStatus,
+}));
 vi.mock("@/lib/providers/nvidia", () => ({
+  completeNvidiaChat: testDoubles.completeNvidiaChat,
   getNvidiaProviderStatus: testDoubles.getNvidiaProviderStatus,
   NvidiaProviderUnavailableError: testDoubles.NvidiaProviderUnavailableError,
   NvidiaRequestTooLargeError: testDoubles.NvidiaRequestTooLargeError,
   NvidiaUpstreamError: testDoubles.NvidiaUpstreamError,
 }));
 vi.mock("@/lib/security/origin", () => ({ isTrustedMutationOrigin: testDoubles.isTrustedMutationOrigin }));
+vi.mock("@/lib/site-settings/store", () => ({ getStoredNvidiaApiKey: testDoubles.getStoredNvidiaApiKey }));
 
 import { GET as listConversations, POST as createConversation } from "@/app/api/conversations/route";
 import {
@@ -93,13 +104,16 @@ describe("conversation route boundaries", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     testDoubles.getCurrentSession.mockResolvedValue(ownerSession);
-    testDoubles.consumeConversationRequest.mockResolvedValue(true);
+    testDoubles.consumeConversationRequest.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     testDoubles.createConversationTurn.mockResolvedValue(successfulTurn);
     testDoubles.deleteUserConversation.mockResolvedValue(true);
     testDoubles.getUserConversation.mockResolvedValue(null);
     testDoubles.getDatabase.mockReturnValue(testDoubles.database);
     testDoubles.getNvidiaProviderStatus.mockReturnValue({ ready: true });
     testDoubles.getServerConfig.mockReturnValue(serverConfig);
+    testDoubles.getServerConfigStatus.mockReturnValue({ ready: false });
+    testDoubles.getStoredNvidiaApiKey.mockResolvedValue(null);
+    testDoubles.completeNvidiaChat.mockResolvedValue({ content: "Hi there", model: "meta/llama-3.3-70b-instruct" });
     testDoubles.isTrustedMutationOrigin.mockReturnValue(true);
     testDoubles.listUserConversations.mockResolvedValue([]);
   });
@@ -151,6 +165,30 @@ describe("conversation route boundaries", () => {
     expect(testDoubles.createConversationTurn).not.toHaveBeenCalled();
   });
 
+  it("uses the encrypted dashboard key for NVIDIA requests without exposing it", async () => {
+    const savedApiKey = "nvapi-server-only-test-value";
+    const messages = [{ role: "user" as const, content: "Hello" }];
+    testDoubles.getServerConfigStatus.mockReturnValue({ ready: true });
+    testDoubles.getStoredNvidiaApiKey.mockResolvedValue(savedApiKey);
+
+    const response = await createConversation(jsonRequest("/api/conversations", { message: "Hello" }));
+
+    expect(response.status).toBe(200);
+    expect(testDoubles.getNvidiaProviderStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ NVIDIA_API_KEY: savedApiKey }),
+    );
+    const turnOptions = testDoubles.createConversationTurn.mock.calls[0]?.[0] as {
+      complete: (input: typeof messages) => Promise<unknown>;
+    };
+    await turnOptions.complete(messages);
+    expect(testDoubles.completeNvidiaChat).toHaveBeenCalledWith(
+      messages,
+      fetch,
+      expect.objectContaining({ NVIDIA_API_KEY: savedApiKey }),
+    );
+    expect(JSON.stringify(await response.json())).not.toContain(savedApiKey);
+  });
+
   it("bounds request bodies and strips client-supplied ownership and provider fields", async () => {
     const oversized = jsonRequest("/api/conversations", {
       message: "Hello",
@@ -169,12 +207,13 @@ describe("conversation route boundaries", () => {
     }));
 
     expect(response.status).toBe(200);
-    expect(testDoubles.createConversationTurn).toHaveBeenCalledWith({
+    expect(testDoubles.createConversationTurn).toHaveBeenCalledWith(expect.objectContaining({
       database: testDoubles.database,
       userId: ownerId,
       prompt: "Hello",
       conversationId,
-    });
+      complete: expect.any(Function),
+    }));
     expect(await response.json()).not.toHaveProperty("userId");
     expect(response.headers.get("cache-control")).toBe("no-store");
   });
@@ -185,6 +224,14 @@ describe("conversation route boundaries", () => {
 
     expect(response.status).toBe(413);
     expect((await response.json()).message).toContain("Start a new conversation");
+  });
+
+  it("returns a retryable conflict when another message wins the conversation race", async () => {
+    testDoubles.createConversationTurn.mockRejectedValue(new testDoubles.ConversationConflictError());
+    const response = await createConversation(jsonRequest("/api/conversations", { message: "Hello" }));
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).message).toContain("Your prompt was not saved");
   });
 
   it("sanitizes NVIDIA failures rather than returning provider details", async () => {
@@ -199,12 +246,12 @@ describe("conversation route boundaries", () => {
     expect(JSON.stringify(body)).not.toContain("sensitive provider response text");
   });
 
-  it("applies the per-user rate limit before invoking persistence", async () => {
-    testDoubles.consumeConversationRequest.mockResolvedValue(false);
+  it("applies the per-user rate limit and returns the actual retry interval", async () => {
+    testDoubles.consumeConversationRequest.mockResolvedValue({ allowed: false, retryAfterSeconds: 17 });
     const response = await createConversation(jsonRequest("/api/conversations", { message: "Hello" }));
 
     expect(response.status).toBe(429);
-    expect(response.headers.get("retry-after")).toBe("60");
+    expect(response.headers.get("retry-after")).toBe("17");
     expect(testDoubles.consumeConversationRequest).toHaveBeenCalledWith(testDoubles.database, ownerId);
     expect(testDoubles.createConversationTurn).not.toHaveBeenCalled();
   });

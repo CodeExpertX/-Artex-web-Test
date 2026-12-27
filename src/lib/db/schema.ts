@@ -144,4 +144,10 @@ export const message = pgTable(
   ],
 );
 
-export const applicationSchema = { ...authSchema, conversation, message };
+export const siteSetting = pgTable("site_setting", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: timestampColumn("updated_at").defaultNow().notNull(),
+});
+
+export const applicationSchema = { ...authSchema, conversation, message, siteSetting };

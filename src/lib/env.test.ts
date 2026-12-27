@@ -26,19 +26,30 @@ describe("server environment configuration", () => {
     expect(result.status.emailVerificationEnabled).toBe(false);
   });
 
-  it("requires explicit HTTPS, proxy, and email settings in production", () => {
+  it("still requires the canonical HTTPS auth URL in production", () => {
     const result = getServerConfigStatus({
       ...validDevelopmentEnv,
       NODE_ENV: "production",
     });
 
     expect(result.ready).toBe(false);
-    expect(result.missing).toEqual(expect.arrayContaining([
-      "BETTER_AUTH_URL",
-      "BETTER_AUTH_TRUSTED_PROXIES",
-      "SMTP_URL",
-      "EMAIL_FROM",
-    ]));
+    expect(result.missing).toEqual(["BETTER_AUTH_URL"]);
+  });
+
+  it("allows basic production login without SMTP or trusted proxy settings", () => {
+    const basicProductionEnv = { ...validProductionEnv };
+    delete basicProductionEnv.BETTER_AUTH_TRUSTED_PROXIES;
+    delete basicProductionEnv.SMTP_URL;
+    delete basicProductionEnv.EMAIL_FROM;
+
+    const result = parseServerConfig(basicProductionEnv);
+
+    expect(result.status.ready).toBe(true);
+    expect(result.status.missing).toEqual([]);
+    expect(result.status.emailVerificationEnabled).toBe(false);
+    expect(result.config?.trustedProxies).toEqual([]);
+    expect(result.config?.smtpUrl).toBeUndefined();
+    expect(result.config?.emailFrom).toBeUndefined();
   });
 
   it("accepts a fully configured production environment with certificate verification", () => {

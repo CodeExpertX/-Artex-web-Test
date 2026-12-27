@@ -1,6 +1,7 @@
 import { getCurrentSession } from "@/lib/auth/session";
 import { consumeConversationRequest } from "@/lib/conversations/rate-limit";
 import {
+  ConversationConflictError,
   ConversationNotFoundError,
   createConversationTurn,
   listUserConversations,
@@ -11,14 +12,16 @@ import {
   readJsonBody,
   RequestBodyTooLargeError,
 } from "@/lib/conversations/validation";
-import { getDatabase } from "@/lib/db";
-import { getServerConfig } from "@/lib/env";
+import { getDatabase, type AppDatabase } from "@/lib/db";
+import { getServerConfig, getServerConfigStatus } from "@/lib/env";
 import {
+  completeNvidiaChat,
   getNvidiaProviderStatus,
   NvidiaProviderUnavailableError,
   NvidiaRequestTooLargeError,
   NvidiaUpstreamError,
 } from "@/lib/providers/nvidia";
+import { getStoredNvidiaApiKey } from "@/lib/site-settings/store";
 import { isTrustedMutationOrigin } from "@/lib/security/origin";
 
 export const dynamic = "force-dynamic";
@@ -47,12 +50,30 @@ export async function POST(request: Request) {
   const session = await getCurrentSession();
   if (!session) return jsonError("Sign in to send a message.", 401);
 
-  const config = getServerConfig();
-  if (!isTrustedMutationOrigin(request, config)) {
+  const originConfig = getServerConfig();
+  if (!isTrustedMutationOrigin(request, originConfig)) {
     return jsonError("This request origin is not allowed.", 403);
   }
 
-  const providerStatus = getNvidiaProviderStatus();
+  let database: AppDatabase;
+  try {
+    database = getDatabase();
+  } catch {
+    return jsonError("The database is not configured on this server.", 503);
+  }
+
+  let providerEnv = process.env;
+  if (getServerConfigStatus().ready) {
+    try {
+      const config = getServerConfig();
+      const storedKey = await getStoredNvidiaApiKey(database, config.authSecret);
+      if (storedKey) providerEnv = { ...process.env, NVIDIA_API_KEY: storedKey };
+    } catch {
+      // Keep the environment key available if encrypted settings cannot be read.
+    }
+  }
+
+  const providerStatus = getNvidiaProviderStatus(providerEnv);
   if (!providerStatus.ready) {
     return jsonError(
       providerStatus.reason === "unsupported-model"
@@ -79,20 +100,32 @@ export async function POST(request: Request) {
   if (!input) return jsonError("Provide a message of up to 12,000 characters and a valid conversation id.", 400);
 
   try {
-    if (!await consumeConversationRequest(getDatabase(), session.user.id)) {
-      return jsonError("You've sent too many messages. Try again in a minute.", 429, { "Retry-After": "60" });
+    const requestLimit = await consumeConversationRequest(database, session.user.id);
+    if (!requestLimit.allowed) {
+      return jsonError(
+        "You've sent too many messages. Try again shortly.",
+        429,
+        { "Retry-After": String(requestLimit.retryAfterSeconds) },
+      );
     }
 
     const result = await createConversationTurn({
-      database: getDatabase(),
+      database,
       userId: session.user.id,
       prompt: input.message,
       conversationId: input.conversationId,
+      complete: (messages) => completeNvidiaChat(messages, fetch, providerEnv),
     });
     return Response.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof ConversationNotFoundError) {
       return jsonError("Conversation not found.", 404);
+    }
+    if (error instanceof ConversationConflictError) {
+      return jsonError(
+        "Another message was saved while this reply was being generated. Your prompt was not saved; try sending it again.",
+        409,
+      );
     }
     if (error instanceof NvidiaRequestTooLargeError) {
       return jsonError("This conversation context is too large to send. Start a new conversation to continue.", 413);

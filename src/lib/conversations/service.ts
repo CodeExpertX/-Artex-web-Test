@@ -15,6 +15,13 @@ export class ConversationNotFoundError extends Error {
   }
 }
 
+export class ConversationConflictError extends Error {
+  constructor() {
+    super("The conversation changed while this reply was being generated.");
+    this.name = "ConversationConflictError";
+  }
+}
+
 function titleFromMessage(content: string) {
   const firstLine = content.split(/\r?\n/, 1)[0]?.replace(/\s+/g, " ").trim() || "New conversation";
   return firstLine.length <= 80 ? firstLine : `${firstLine.slice(0, 77).trimEnd()}…`;
@@ -114,6 +121,7 @@ export async function createConversationTurn({
   let title: string;
   let conversationCreatedAt = new Date();
   let history: NvidiaChatMessage[] = [];
+  let baseSequence = 0;
 
   if (isNewConversation) {
     title = titleFromMessage(prompt);
@@ -128,12 +136,13 @@ export async function createConversationTurn({
     conversationCreatedAt = ownedConversation.createdAt;
 
     const recentMessages = await database
-      .select({ role: message.role, content: message.content })
+      .select({ role: message.role, content: message.content, sequence: message.sequence })
       .from(message)
       .where(and(eq(message.conversationId, conversationId), eq(message.userId, userId)))
       .orderBy(desc(message.sequence))
       .limit(MAX_CONTEXT_MESSAGES);
-    history = recentMessages.reverse();
+    baseSequence = recentMessages[0]?.sequence ?? 0;
+    history = recentMessages.reverse().map(({ role, content }) => ({ role, content }));
   }
 
   const completion = await complete([...history, { role: "user", content: prompt }]);
@@ -185,7 +194,9 @@ export async function createConversationTurn({
         .select({ sequence: max(message.sequence) })
         .from(message)
         .where(and(eq(message.conversationId, conversationId), eq(message.userId, userId)));
-      firstSequence = (latest?.sequence ?? 0) + 1;
+      const latestSequence = latest?.sequence ?? 0;
+      if (latestSequence !== baseSequence) throw new ConversationConflictError();
+      firstSequence = latestSequence + 1;
 
       await transaction
         .update(conversation)

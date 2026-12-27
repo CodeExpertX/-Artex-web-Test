@@ -6,7 +6,16 @@ import { rateLimit } from "@/lib/db/schema";
 const REQUESTS_PER_MINUTE = 10;
 const WINDOW_MS = 60_000;
 
-export async function consumeConversationRequest(database: AppDatabase, userId: string, now = Date.now()) {
+export type ConversationRequestLimit = {
+  allowed: boolean;
+  retryAfterSeconds: number;
+};
+
+export async function consumeConversationRequest(
+  database: AppDatabase,
+  userId: string,
+  now = Date.now(),
+): Promise<ConversationRequestLimit> {
   const [result] = await database
     .insert(rateLimit)
     .values({
@@ -22,7 +31,12 @@ export async function consumeConversationRequest(database: AppDatabase, userId: 
         lastRequest: sql`case when ${rateLimit.lastRequest} <= ${now - WINDOW_MS} then ${now} else ${rateLimit.lastRequest} end`,
       },
     })
-    .returning({ count: rateLimit.count });
+    .returning({ count: rateLimit.count, lastRequest: rateLimit.lastRequest });
 
-  return (result?.count ?? REQUESTS_PER_MINUTE + 1) <= REQUESTS_PER_MINUTE;
+  const count = result?.count ?? REQUESTS_PER_MINUTE + 1;
+  if (count <= REQUESTS_PER_MINUTE) return { allowed: true, retryAfterSeconds: 0 };
+
+  const windowStartedAt = result?.lastRequest ?? now;
+  const retryAfterSeconds = Math.max(1, Math.ceil((windowStartedAt + WINDOW_MS - now) / 1000));
+  return { allowed: false, retryAfterSeconds };
 }

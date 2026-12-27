@@ -102,7 +102,7 @@ export function AuthScreen({ configStatus, returnTo }: AuthScreenProps) {
 
         {configStatus.ready && !configStatus.emailVerificationEnabled ? (
           <div className="auth-limitation" role="note">
-            Email verification is disabled. This is for local development only; production configuration requires SMTP delivery.
+            Email verification is disabled. New accounts can sign in immediately; add SMTP settings if you want email verification.
           </div>
         ) : null}
 
